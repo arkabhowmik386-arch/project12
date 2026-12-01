@@ -11,33 +11,60 @@ import { ExporterPage } from './pages/ExporterPage';
 
 const VALID_PATHS = ['home', 'farmer', 'farms', 'passport', 'lab', 'dashboard', 'exporter'];
 
-export function App() {
-  const [currentPath, setCurrentPath] = useState<string>(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('batch')) return 'passport';
-    const hash = window.location.hash.replace('#', '');
-    if (hash && VALID_PATHS.includes(hash)) return hash;
-    return 'home';
-  });
+function parseInitialRoute(): { path: string; param?: string } {
+  const params = new URLSearchParams(window.location.search);
+  const qrPassport = params.get('passport') || params.get('batch');
+  if (qrPassport) {
+    return { path: 'passport', param: qrPassport.trim() };
+  }
 
-  const [currentParam, setCurrentParam] = useState<string | undefined>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('batch') || undefined;
-  });
+  const rawHash = window.location.hash.replace('#', '');
+  const [hashPath, hashQuery] = rawHash.split('?');
+  if (hashQuery) {
+    const hParams = new URLSearchParams(hashQuery);
+    const idParam = hParams.get('passport') || hParams.get('batch') || hParams.get('id');
+    if (idParam) {
+      return {
+        path: hashPath && VALID_PATHS.includes(hashPath) ? hashPath : 'passport',
+        param: idParam.trim(),
+      };
+    }
+  }
+
+  if (hashPath && VALID_PATHS.includes(hashPath)) {
+    return { path: hashPath };
+  }
+  return { path: 'home' };
+}
+
+export function App() {
+  const initial = parseInitialRoute();
+  const [currentPath, setCurrentPath] = useState<string>(initial.path);
+  const [currentParam, setCurrentParam] = useState<string | undefined>(initial.param);
 
   const handleNavigate = (path: string, param?: string) => {
     const normalized = VALID_PATHS.includes(path) ? path : 'home';
     setCurrentPath(normalized);
     setCurrentParam(param);
-    window.location.hash = normalized;
+    if (window.location.search) {
+      window.history.replaceState(null, '', `${window.location.pathname}#${normalized}`);
+    } else {
+      window.location.hash = normalized;
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   useEffect(() => {
     const onHashChange = () => {
-      const hash = window.location.hash.replace('#', '');
-      if (hash && VALID_PATHS.includes(hash)) {
-        setCurrentPath(hash);
+      const rawHash = window.location.hash.replace('#', '');
+      const [hashPath, hashQuery] = rawHash.split('?');
+      if (hashQuery) {
+        const hParams = new URLSearchParams(hashQuery);
+        const idParam = hParams.get('passport') || hParams.get('batch') || hParams.get('id');
+        if (idParam) setCurrentParam(idParam.trim());
+      }
+      if (hashPath && VALID_PATHS.includes(hashPath)) {
+        setCurrentPath(hashPath);
       }
     };
     window.addEventListener('hashchange', onHashChange);

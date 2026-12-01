@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { openAuthModal } from '../components/AuthModal';
 import { FarmMap } from '../components/FarmMap';
+import { WeatherAlertSection } from '../components/WeatherAlertSection';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { store } from '../services/store';
-import { Farm } from '../types';
+import { Farm, UserProfile, WeatherPreference } from '../types';
 
 interface FarmManagementPageProps {
   onNavigate: (path: string) => void;
@@ -11,6 +14,10 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
   const [farms, setFarms] = useState<Farm[]>(store.getFarms());
   const [selectedFarmId, setSelectedFarmId] = useState<string>(farms[0]?.id || '');
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
+  const [isLiveSupabase, setIsLiveSupabase] = useState(store.isUsingLiveSupabase());
+  const [profile, setProfile] = useState<UserProfile | null>(store.getProfile());
+  const [weatherPref, setWeatherPref] = useState<WeatherPreference | null>(store.getWeatherPreference());
+  const [lang, setLang] = useState<'en' | 'or'>(store.getLanguage());
 
   // New Farm Form State
   const [farmName, setFarmName] = useState('');
@@ -23,24 +30,49 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
   const [newCoordinates, setNewCoordinates] = useState<[number, number][]>([]);
   const [calculatedArea, setCalculatedArea] = useState<number>(2.4);
 
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [requiresAuth, setRequiresAuth] = useState(false);
+  const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
+
   useEffect(() => {
     return store.subscribe(() => {
-      setFarms(store.getFarms());
+      const nextFarms = store.getFarms();
+      setFarms(nextFarms);
+      setIsLiveSupabase(store.isUsingLiveSupabase());
+      setWeatherPref(store.getWeatherPreference());
+      setLang(store.getLanguage());
+      if (nextFarms.length > 0 && !nextFarms.some((f) => f.id === selectedFarmId)) {
+        setSelectedFarmId(nextFarms[0].id);
+      }
+      const p = store.getProfile();
+      setProfile(p);
+      if (p) {
+        setFarmerName((prev) => prev || p.fullName);
+        setFarmerPhone((prev) => prev || p.phone || '');
+        if (p.village) setVillage((prev) => prev || p.village || 'Badapanga');
+        if (p.district) setDistrict(p.district);
+      }
     });
-  }, []);
+  }, [selectedFarmId]);
 
   const selectedFarm = farms.find((f) => f.id === selectedFarmId) || farms[0];
 
   const handlePolygonDrawn = (coords: [number, number][], area: number) => {
     setNewCoordinates(coords);
     setCalculatedArea(area);
+    setFormError(null);
+    setRequiresAuth(false);
     setIsRegisterModalOpen(true);
   };
 
-  const handleSaveNewFarm = (e: React.FormEvent) => {
+  const handleSaveNewFarm = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    setRequiresAuth(false);
+
     if (!farmName.trim() || !farmerName.trim()) {
-      alert('Please fill in farm name and farmer name.');
+      setFormError('Please fill in farm name and farmer name.');
       return;
     }
 
@@ -55,18 +87,19 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
     const centroidLat = coordsToSave.reduce((sum, c) => sum + c[0], 0) / coordsToSave.length;
     const centroidLng = coordsToSave.reduce((sum, c) => sum + c[1], 0) / coordsToSave.length;
 
-    const created = store.addFarm({
-      name: farmName,
-      farmerName,
-      farmerPhone,
-      village,
+    setSaving(true);
+    const result = await store.createFarmAsync({
+      name: farmName.trim(),
+      farmerName: farmerName.trim(),
+      farmerPhone: farmerPhone.trim(),
+      village: village.trim(),
       district,
-      khataNumber,
+      khataNumber: khataNumber.trim(),
       areaHa: calculatedArea,
       primaryCrop,
       giCertified: true,
       giCode: `GI-OD-${Math.floor(100 + Math.random() * 900)}`,
-      krushakOdishaId: `KRO-${Math.floor(1000000 + Math.random() * 9000000)}`,
+      krushakOdishaId: store.getProfile()?.farmerCode || `KRO-${Math.floor(1000000 + Math.random() * 9000000)}`,
       boundary: {
         type: 'Polygon',
         coordinates: coordsToSave,
@@ -74,14 +107,21 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
       centroid: [centroidLat, centroidLng],
       bufferIntegrity: '100m Permanent Phytosanitary Flora Buffer (Verified)',
     });
+    setSaving(false);
 
-    setSelectedFarmId(created.id);
+    if (!result.ok || !result.data) {
+      setFormError(result.error || 'Could not save farm.');
+      setRequiresAuth(Boolean(result.requiresAuth));
+      return;
+    }
+
+    setSelectedFarmId(result.data.id);
     setIsRegisterModalOpen(false);
-    // Reset form
     setFarmName('');
-    setFarmerName('');
-    setFarmerPhone('');
-    alert(`Farm "${created.name}" registered successfully with ${created.areaHa} Hectares area.`);
+    setBannerSuccess(
+      `Farm "${result.data.name}" (${result.data.areaHa} Ha) saved ${isLiveSupabase ? 'to Supabase' : 'locally'}.`
+    );
+    setTimeout(() => setBannerSuccess(null), 5000);
   };
 
   return (
@@ -121,8 +161,22 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 flex-shrink-0">
+              {isSupabaseConfigured && !isLiveSupabase && (
+                <button
+                  type="button"
+                  onClick={() => openAuthModal()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-tertiary-fixed text-on-tertiary-fixed font-label text-xs font-bold shadow-sm hover:bg-tertiary-fixed-dim"
+                >
+                  <span className="material-symbols-outlined text-[17px]">login</span>
+                  <span>Sign In to Save to Supabase</span>
+                </button>
+              )}
               <button
-                onClick={() => setIsRegisterModalOpen(true)}
+                onClick={() => {
+                  setFormError(null);
+                  setRequiresAuth(false);
+                  setIsRegisterModalOpen(true);
+                }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-on-primary font-label text-xs font-bold shadow-md hover:bg-primary-container transition-all"
               >
                 <span className="material-symbols-outlined text-[18px]">add_location_alt</span>
@@ -130,6 +184,13 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
               </button>
             </div>
           </div>
+
+          {bannerSuccess && (
+            <div className="p-3.5 rounded-2xl bg-secondary-fixed text-on-secondary-fixed text-xs font-semibold flex items-center gap-2">
+              <span className="material-symbols-outlined text-[18px]">check_circle</span>
+              <span>{bannerSuccess}</span>
+            </div>
+          )}
 
           {/* KPI Cards Strip */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-2">
@@ -325,6 +386,18 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
             )}
           </div>
         </div>
+
+        {/* Live Open-Meteo Weather Alert tied cleanly to the selected Farm parcel */}
+        <div className="mt-8">
+          <WeatherAlertSection
+            farms={farms}
+            profile={profile}
+            weatherPref={weatherPref}
+            lang={lang}
+            focusedFarmId={selectedFarm?.id}
+            compact
+          />
+        </div>
       </section>
 
       {/* Register Farm Modal */}
@@ -354,6 +427,24 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
             </div>
 
             <form onSubmit={handleSaveNewFarm} className="space-y-4 pt-4">
+              {formError && (
+                <div className="p-3.5 rounded-2xl bg-error-container text-error text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span>{formError}</span>
+                  {requiresAuth && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRegisterModalOpen(false);
+                        openAuthModal();
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold"
+                    >
+                      Sign In Now
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="p-3 bg-secondary-fixed/50 rounded-2xl flex items-center justify-between">
                 <span className="text-xs font-bold text-secondary">Calculated Boundary Area:</span>
                 <span className="text-sm font-headline font-bold text-primary">
@@ -472,9 +563,10 @@ export const FarmManagementPage: React.FC<FarmManagementPageProps> = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-container text-xs font-bold shadow-md"
+                  disabled={saving}
+                  className="px-6 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-container text-xs font-bold shadow-md disabled:opacity-60"
                 >
-                  Save &amp; Demarcate Farm
+                  {saving ? 'Saving to Supabase...' : 'Save & Demarcate Farm'}
                 </button>
               </div>
             </form>

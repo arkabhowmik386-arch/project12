@@ -1,14 +1,27 @@
 import React, { useEffect, useState } from 'react';
+import { calculatePhiStatus } from '../services/phi';
 import { store } from '../services/store';
-import { CropBatch, Farm, PesticideApplication } from '../types';
+import { CropBatch, Farm, PesticideApplication, VerifiedPesticideLabel } from '../types';
+import { openAuthModal } from './AuthModal';
 
 interface SprayRecordModalProps {
   isOpen: boolean;
   onClose: () => void;
   farms: Farm[];
   initialRecord?: PesticideApplication | null;
-  onSuccess?: () => void;
+  onSuccess?: (message?: string) => void;
 }
+
+const APPLICATION_METHODS = [
+  'Foliar Knapsack Spray',
+  'Battery Power Sprayer',
+  'Root Zone Soil Drench',
+  'Agricultural Drone Mist',
+  'Basal Application',
+  'Seed / Rhizome Treatment',
+];
+
+const QUANTITY_UNITS = ['Liters', 'ml', 'kg', 'g'];
 
 export const SprayRecordModal: React.FC<SprayRecordModalProps> = ({
   isOpen,
@@ -18,158 +31,198 @@ export const SprayRecordModal: React.FC<SprayRecordModalProps> = ({
   onSuccess,
 }) => {
   const [batches, setBatches] = useState<CropBatch[]>(store.getBatches());
-  const [selectedFarmId, setSelectedFarmId] = useState(initialRecord?.farmId || (farms[0]?.id || ''));
-  const [selectedBatchId, setSelectedBatchId] = useState(initialRecord?.batchId || 'OD-KND-2025-084');
-  const [productType, setProductType] = useState(initialRecord?.productName || 'Cold-Pressed Neem Oil (3000 PPM)');
-  const [activeIngredient, setActiveIngredient] = useState(initialRecord?.activeIngredient || 'Azadirachtin (Bio-Extract)');
-  const [volumeLiters, setVolumeLiters] = useState<number>(initialRecord?.volumeLiters || 30);
-  const [dosage, setDosage] = useState(initialRecord?.dosage || '5ml / Liter');
-  const [targetPest, setTargetPest] = useState(initialRecord?.targetPest || 'Rhizome Scale & Shoot Borer');
-  const [applicationDate, setApplicationDate] = useState(initialRecord?.applicationDate || new Date().toISOString().split('T')[0]);
-  const [expectedHarvestDate, setExpectedHarvestDate] = useState(initialRecord?.expectedHarvestDate || '2025-03-20');
-  const [phiDays, setPhiDays] = useState<number>(initialRecord?.phiDays || 3);
-  const [notes, setNotes] = useState(initialRecord?.notes || '');
-  const [voiceActive, setVoiceActive] = useState(false);
+  const [verifiedLabels, setVerifiedLabels] = useState<VerifiedPesticideLabel[]>(store.getPesticideLabels());
+
+  const [farmerId, setFarmerId] = useState('');
+  const [selectedFarmId, setSelectedFarmId] = useState('');
+  const [selectedBatchId, setSelectedBatchId] = useState('');
+  const [cropName, setCropName] = useState('');
+  const [fieldName, setFieldName] = useState('Main Plot');
+
+  const [selectedLabelId, setSelectedLabelId] = useState('');
+  const [productName, setProductName] = useState('');
+  const [activeIngredient, setActiveIngredient] = useState('');
+  const [targetPest, setTargetPest] = useState('');
+  const [quantityAmount, setQuantityAmount] = useState<number>(20);
+  const [quantityUnit, setQuantityUnit] = useState<string>('Liters');
+  const [dosage, setDosage] = useState('5 ml / Liter');
+  const [applicationMethod, setApplicationMethod] = useState(APPLICATION_METHODS[0]);
+
+  const [sprayDate, setSprayDate] = useState(new Date().toISOString().split('T')[0]);
+  const [sprayTime, setSprayTime] = useState('07:30');
+  const [expectedHarvestDate, setExpectedHarvestDate] = useState('2026-12-30');
+  const [phiDays, setPhiDays] = useState<number | null>(null);
+  const [notes, setNotes] = useState('');
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [requiresAuth, setRequiresAuth] = useState(false);
+
+  const userRole = store.getRole();
+  const isStaffRole = userRole === 'officer' || userRole === 'laboratory';
 
   useEffect(() => {
     setBatches(store.getBatches());
+    setVerifiedLabels(store.getPesticideLabels());
   }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
+    setErrorMsg(null);
+    setRequiresAuth(false);
+
+    const profile = store.getProfile();
+    const defaultFarmerId = profile?.farmerCode || 'KRO-LOCAL';
+
     if (initialRecord) {
+      setFarmerId(initialRecord.farmerId || defaultFarmerId);
       setSelectedFarmId(initialRecord.farmId);
       setSelectedBatchId(initialRecord.batchId || '');
-      setProductType(initialRecord.productName);
+      setCropName(initialRecord.cropName);
+      setFieldName(initialRecord.fieldName || 'Main Plot');
+      setSelectedLabelId(initialRecord.pesticideLabelId || '');
+      setProductName(initialRecord.productName);
       setActiveIngredient(initialRecord.activeIngredient);
-      setVolumeLiters(initialRecord.volumeLiters);
-      setDosage(initialRecord.dosage);
       setTargetPest(initialRecord.targetPest);
-      setApplicationDate(initialRecord.applicationDate);
+      setQuantityAmount(initialRecord.quantityAmount || initialRecord.volumeLiters || 20);
+      setQuantityUnit(initialRecord.quantityUnit || 'Liters');
+      setDosage(initialRecord.dosage);
+      setApplicationMethod(initialRecord.applicationMethod || APPLICATION_METHODS[0]);
+      const iso = initialRecord.sprayDateTime || `${initialRecord.applicationDate}T07:30:00`;
+      setSprayDate(iso.split('T')[0]);
+      setSprayTime((iso.split('T')[1] || '07:30').slice(0, 5));
       setExpectedHarvestDate(initialRecord.expectedHarvestDate);
       setPhiDays(initialRecord.phiDays);
       setNotes(initialRecord.notes || '');
     } else {
-      const defaultFarmId = farms[0]?.id || '';
-      setSelectedFarmId(defaultFarmId);
-      const matchingBatch = store.getBatches().find((b) => b.farmId === defaultFarmId);
+      const firstFarm = farms[0];
+      const matchingBatch = store.getBatches().find((b) => b.farmId === firstFarm?.id);
+      setFarmerId(defaultFarmerId);
+      setSelectedFarmId(firstFarm?.id || '');
       setSelectedBatchId(matchingBatch?.batchId || store.getBatches()[0]?.batchId || '');
-      setProductType('Cold-Pressed Neem Oil (3000 PPM)');
-      setActiveIngredient('Azadirachtin (Bio-Extract)');
-      setVolumeLiters(30);
-      setDosage('5ml / Liter');
-      setTargetPest('Rhizome Scale & Shoot Borer');
-      setApplicationDate(new Date().toISOString().split('T')[0]);
-      setExpectedHarvestDate('2026-12-20');
-      setPhiDays(3);
+      setCropName(matchingBatch?.cropName || firstFarm?.primaryCrop || '');
+      setFieldName('Main Plot');
+      setSelectedLabelId('');
+      setProductName('');
+      setActiveIngredient('');
+      setTargetPest('');
+      setQuantityAmount(20);
+      setQuantityUnit('Liters');
+      setDosage('5 ml / Liter');
+      setApplicationMethod(APPLICATION_METHODS[0]);
+      setSprayDate(new Date().toISOString().split('T')[0]);
+      setSprayTime('07:30');
+      setExpectedHarvestDate(matchingBatch?.harvestDate || '2026-12-30');
+      setPhiDays(null);
       setNotes('');
     }
   }, [initialRecord, isOpen, farms]);
 
   if (!isOpen) return null;
 
-  const currentFarm = farms.find((f) => f.id === selectedFarmId) || farms[0];
+  const currentFarm = farms.find((f) => f.id === selectedFarmId || f.dbId === selectedFarmId) || farms[0];
+  const combinedSprayDateTime = `${sprayDate}T${sprayTime || '07:30'}:00`;
+  const phiPreview = calculatePhiStatus(combinedSprayDateTime, phiDays);
 
-  // Pre-configured organic & approved demo products with verified demo PHI values
-  const productPresets = [
-    {
-      name: 'Cold-Pressed Neem Oil (3000 PPM)',
-      active: 'Azadirachtin (Bio-Extract)',
-      pest: 'Rhizome Scale & Shoot Borer',
-      dosage: '5ml / Liter',
-      phi: 3,
-      tag: 'NPOP Organic Approved',
-    },
-    {
-      name: 'Jeevamrutha Bio-Culture',
-      active: 'Beneficial Soil Microorganisms',
-      pest: 'Soil Bio-Activation & Wilt Prevention',
-      dosage: '100% Organic Drench',
-      phi: 0,
-      tag: 'Zero Chemical Residue',
-    },
-    {
-      name: 'Trichoderma Viride 1.5% WP',
-      active: 'Trichoderma Viride (Antagonist Fungi)',
-      pest: 'Rhizome Rot (Pythium / Fusarium)',
-      dosage: '2.5g / Liter',
-      phi: 7,
-      tag: 'Bio-Fungicide',
-    },
-    {
-      name: 'Dashaparni Kashayam Extract',
-      active: '10-Leaf Botanical Alkaloids',
-      pest: 'Leaf Spot & Sucking Insects',
-      dosage: '20ml / Liter',
-      phi: 2,
-      tag: 'Traditional Organic',
-    },
-  ];
-
-  const handleSelectPreset = (preset: typeof productPresets[0]) => {
-    setProductType(preset.name);
-    setActiveIngredient(preset.active);
-    setTargetPest(preset.pest);
-    setDosage(preset.dosage);
-    setPhiDays(preset.phi);
+  const handleFarmSelect = (farmId: string) => {
+    setSelectedFarmId(farmId);
+    const chosenFarm = farms.find((f) => f.id === farmId || f.dbId === farmId);
+    if (chosenFarm) {
+      setCropName(chosenFarm.primaryCrop);
+      const matchBatch = batches.find((b) => b.farmId === chosenFarm.id);
+      if (matchBatch) {
+        setSelectedBatchId(matchBatch.batchId);
+        setExpectedHarvestDate(matchBatch.harvestDate);
+      }
+    }
   };
 
-  // Calculate safety window: days between application and expected harvest
-  const appDateObj = new Date(applicationDate);
-  const harvDateObj = new Date(expectedHarvestDate);
-  const diffTime = harvDateObj.getTime() - appDateObj.getTime();
-  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-  const isSafe = diffDays >= phiDays;
-  const daysRemaining = Math.max(0, phiDays - Math.max(0, Math.ceil((new Date().getTime() - appDateObj.getTime()) / (1000 * 60 * 60 * 24))));
-
-  const handleVoiceAssistant = () => {
-    setVoiceActive(true);
-    // Voice prompt feedback
-    setTimeout(() => {
-      setVoiceActive(false);
-      handleSelectPreset(productPresets[0]);
-      setVolumeLiters(30);
-      alert('ଓଡ଼ିଆ ସହାୟତା / Odia Voice: "ନିମ୍ ତେଲ ସ୍ପ୍ରେ (୩୦ ଲିଟର) ଫର୍ମରେ ପୂରଣ ହେଲା।" (Neem Oil 30 Liters loaded successfully)');
-    }, 1200);
+  const handleBatchSelect = (batchCode: string) => {
+    setSelectedBatchId(batchCode);
+    const chosenBatch = batches.find((b) => b.batchId === batchCode);
+    if (chosenBatch) {
+      setCropName(chosenBatch.cropName);
+      setExpectedHarvestDate(chosenBatch.harvestDate);
+      if (chosenBatch.farmId) setSelectedFarmId(chosenBatch.farmId);
+    }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleLabelSelect = (labelId: string) => {
+    setSelectedLabelId(labelId);
+    if (!labelId) {
+      setPhiDays(null);
+      return;
+    }
+    const found = verifiedLabels.find((l) => l.id === labelId);
+    if (found) {
+      setProductName(found.productName);
+      setActiveIngredient(found.activeIngredient);
+      setPhiDays(found.verificationStatus === 'verified_label' ? found.phiDays : null);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentFarm) return;
+    setErrorMsg(null);
+    setRequiresAuth(false);
+
+    if (!currentFarm) {
+      setErrorMsg('Please register at least one farm first before recording a spray.');
+      return;
+    }
+
+    if (!productName.trim() || !activeIngredient.trim()) {
+      setErrorMsg('Pesticide name and active ingredient are required.');
+      return;
+    }
+
+    setSubmitting(true);
 
     const payload = {
       farmId: currentFarm.id,
-      farmName: currentFarm.name,
-      cropName: currentFarm.primaryCrop,
       batchId: selectedBatchId || undefined,
-      productName: productType,
-      activeIngredient,
-      targetPest,
-      applicationDate,
-      volumeLiters,
-      dosage,
-      phiDays,
+      farmerId: farmerId.trim() || 'KRO-USER',
+      fieldName: fieldName.trim() || 'Main Plot',
+      cropName: cropName.trim() || currentFarm.primaryCrop,
+      pesticideName: productName.trim(),
+      activeIngredient: activeIngredient.trim(),
+      quantityAmount: Number(quantityAmount) || 1,
+      quantityUnit,
+      dosage: dosage.trim(),
+      applicationMethod,
+      targetPest: targetPest.trim() || 'Preventive Protection',
+      sprayDateTime: combinedSprayDateTime,
       expectedHarvestDate,
-      isSafeForHarvest: isSafe,
-      daysRemaining,
-      appliedBy: `${currentFarm.farmerName} (Farmer)`,
-      verificationStatus: (isSafe ? 'verified_clean' : 'phi_lockout') as 'verified_clean' | 'phi_lockout',
-      notes,
+      phiDays: isStaffRole || selectedLabelId ? phiDays : null,
+      pesticideLabelId: selectedLabelId || undefined,
+      notes: notes.trim() || undefined,
     };
 
-    if (initialRecord) {
-      store.updatePesticide(initialRecord.id, payload);
-    } else {
-      store.addPesticide(payload);
+    const result = initialRecord
+      ? await store.updateSprayRecordAsync(initialRecord.id, payload)
+      : await store.createSprayRecordAsync(payload);
+
+    setSubmitting(false);
+
+    if (!result.ok) {
+      setErrorMsg(result.error || 'Could not save spray record.');
+      setRequiresAuth(Boolean(result.requiresAuth));
+      return;
     }
 
-    if (onSuccess) onSuccess();
+    if (onSuccess) {
+      onSuccess(
+        initialRecord
+          ? 'Spray record updated. Previous entry preserved in Audit History.'
+          : 'Spray record saved cleanly.'
+      );
+    }
     onClose();
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
-      <div className="bg-surface-container-lowest max-w-2xl w-full rounded-3xl shadow-2xl border border-outline-variant/40 overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="bg-surface-container-lowest max-w-3xl w-full rounded-3xl shadow-2xl border border-outline-variant/40 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="p-5 sm:p-6 bg-surface-container-low border-b border-surface-container flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -178,118 +231,188 @@ export const SprayRecordModal: React.FC<SprayRecordModalProps> = ({
             </div>
             <div>
               <h3 className="font-headline font-bold text-lg text-primary">
-                {initialRecord ? 'Edit Spray Record' : 'Record Crop Spray / ଔଷଧ ସ୍ପ୍ରେ ଲେଖନ୍ତୁ'}
+                {initialRecord
+                  ? 'Edit Spray Record / ରେକର୍ଡ ସଂଶୋଧନ'
+                  : 'Record Pesticide Application / ଔଷଧ ସ୍ପ୍ରେ ଲେଖନ୍ତୁ'}
               </h3>
               <p className="font-body text-xs text-on-surface-variant">
-                Directly updates the immutable export batch record and statutory safety window
+                {initialRecord
+                  ? 'Editing preserves a read-only snapshot of the original record in audit history.'
+                  : 'Saves directly to your farm batch audit trail and PHI tracker.'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleVoiceAssistant}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
-                voiceActive
-                  ? 'bg-tertiary text-on-tertiary animate-pulse'
-                  : 'bg-surface-container text-primary hover:bg-surface-container-high'
-              }`}
-              title="Speak in Odia or English"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[16px]">mic</span>
-              <span>{voiceActive ? 'ଶୁଣୁଛି...' : 'ଓଡ଼ିଆ Voice'}</span>
-            </button>
-
-            <button
-              onClick={onClose}
-              className="p-1 rounded-full text-on-surface-variant hover:text-primary hover:bg-surface-container transition-colors"
-            >
-              <span className="material-symbols-outlined text-[20px]">close</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-full text-on-surface-variant hover:text-primary hover:bg-surface-container transition-colors"
+          >
+            <span className="material-symbols-outlined text-[20px]">close</span>
+          </button>
         </div>
 
-        {/* Scrollable Form Body */}
         <form onSubmit={handleSubmit} className="p-5 sm:p-6 overflow-y-auto space-y-5">
-          {/* Step 1: Select Farm & Crop */}
-          <div>
-            <label className="block font-label text-xs font-bold text-primary mb-2">
-              Step 1: Select Registered Farm &amp; Plot / ଜମି ବାଛନ୍ତୁ
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {farms.map((farm) => (
-                <div
-                  key={farm.id}
-                  onClick={() => setSelectedFarmId(farm.id)}
-                  className={`p-3 rounded-2xl cursor-pointer transition-all border flex items-center justify-between ${
-                    selectedFarmId === farm.id
-                      ? 'bg-surface-container-high border-primary text-primary font-bold shadow-sm'
-                      : 'bg-surface-container-low border-transparent text-on-surface hover:bg-surface-container'
-                  }`}
+          {errorMsg && (
+            <div className="p-3.5 rounded-2xl bg-error-container text-error text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-[18px]">error</span>
+                <span>{errorMsg}</span>
+              </div>
+              {requiresAuth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openAuthModal();
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold self-start sm:self-auto"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <span className="material-symbols-outlined text-[20px] text-primary">spa</span>
-                    <div>
-                      <div className="text-xs font-bold">{farm.name}</div>
-                      <div className="text-[11px] text-on-surface-variant font-normal">
-                        {farm.areaHa} Ha • {farm.primaryCrop}
-                      </div>
-                    </div>
-                  </div>
-                  <span className="material-symbols-outlined text-[20px]">
-                    {selectedFarmId === farm.id ? 'radio_button_checked' : 'radio_button_unchecked'}
-                  </span>
-                </div>
-              ))}
+                  Sign In Now
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Step 1: Farmer, Farm, Field & Batch */}
+          <div className="space-y-3">
+            <div className="font-label text-xs font-bold text-primary">
+              Step 1: Farmer, Farm, Field &amp; Crop Batch / ଚାଷୀ ଓ ଜମି
             </div>
 
-            {/* Crop Batch Selection */}
-            <div className="mt-3">
-              <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
-                Linked Crop Batch ID / ଫସଲ ବ୍ୟାଚ୍ (Optional)
-              </label>
-              <select
-                value={selectedBatchId}
-                onChange={(e) => setSelectedBatchId(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
-              >
-                <option value="">No Specific Batch Linked</option>
-                {batches.map((b) => (
-                  <option key={b.id} value={b.batchId}>
-                    {b.batchId} — {b.cropName} ({b.farmName})
-                  </option>
-                ))}
-              </select>
+            {farms.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-tertiary-fixed/50 text-xs text-on-tertiary-fixed">
+                No farms registered yet for your account. Please go to <strong>Farms &amp; GIS</strong> to register a farm first.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                    Farmer ID
+                  </label>
+                  <input
+                    type="text"
+                    value={farmerId}
+                    onChange={(e) => setFarmerId(e.target.value)}
+                    placeholder="KRO-2026-001"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low font-mono text-xs border border-outline-variant/30"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                    Farm ID / Plot
+                  </label>
+                  <select
+                    value={selectedFarmId}
+                    onChange={(e) => handleFarmSelect(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                    required
+                  >
+                    {farms.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name} ({f.district})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                    Field Name / କ୍ଷେତ ନାମ
+                  </label>
+                  <input
+                    type="text"
+                    value={fieldName}
+                    onChange={(e) => setFieldName(e.target.value)}
+                    placeholder="e.g. Terrace Block A"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                    required
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Crop Batch ID
+                </label>
+                <select
+                  value={selectedBatchId}
+                  onChange={(e) => handleBatchSelect(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low font-mono text-xs border border-outline-variant/30"
+                >
+                  <option value="">No Specific Batch Linked</option>
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.batchId}>
+                      {b.batchId} — {b.cropName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Crop Name / ଫସଲ
+                </label>
+                <input
+                  type="text"
+                  value={cropName}
+                  onChange={(e) => setCropName(e.target.value)}
+                  placeholder="e.g. Kandhamal Organic Turmeric"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                  required
+                />
+              </div>
             </div>
           </div>
 
-          {/* Step 2: Formulation Presets */}
-          <div>
-            <label className="block font-label text-xs font-bold text-primary mb-2">
-              Step 2: Select Organic / Demo Input Formulation / ପ୍ରୟୋଗ ସାମଗ୍ରୀ <span className="text-[10px] font-normal text-on-surface-variant">(Demo presets for demonstration)</span>
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3">
-              {productPresets.map((preset) => (
-                <button
-                  key={preset.name}
-                  type="button"
-                  onClick={() => handleSelectPreset(preset)}
-                  className={`p-3 rounded-2xl text-left transition-all border flex flex-col justify-between ${
-                    productType === preset.name
-                      ? 'bg-primary text-on-primary border-primary shadow-sm'
-                      : 'bg-surface-container text-on-surface border-transparent hover:bg-surface-container-high'
-                  }`}
-                >
-                  <div className="font-bold text-xs">{preset.name}</div>
-                  <div className={`text-[10px] mt-1 ${productType === preset.name ? 'text-primary-fixed' : 'text-on-surface-variant'}`}>
-                    Active: {preset.active} • PHI: {preset.phi} Days
-                  </div>
-                </button>
-              ))}
+          {/* Step 2: Pesticide Details & Verified Label Selector */}
+          <div className="space-y-3">
+            <div className="font-label text-xs font-bold text-primary">
+              Step 2: Pesticide Name, Ingredient, Dosage &amp; Method / ଔଷଧ ବିବରଣୀ
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {verifiedLabels.length > 0 && (
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Verified Pesticide Label Reference (from database)
+                </label>
+                <select
+                  value={selectedLabelId}
+                  onChange={(e) => handleLabelSelect(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-secondary-fixed/40 text-xs border border-secondary/30"
+                >
+                  <option value="">Custom Entry (PHI Needs Verification)</option>
+                  {verifiedLabels.map((lbl) => (
+                    <option key={lbl.id} value={lbl.id}>
+                      {lbl.productName} ({lbl.activeIngredient}) —{' '}
+                      {lbl.verificationStatus === 'verified_label' && lbl.phiDays !== null
+                        ? `Verified PHI: ${lbl.phiDays} Days (${lbl.labelSource || 'Official Label'})`
+                        : 'Needs Verification'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Pesticide Name
+                </label>
+                <input
+                  type="text"
+                  value={productName}
+                  onChange={(e) => setProductName(e.target.value)}
+                  placeholder="e.g. Neem Oil 3000 PPM"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                  required
+                />
+              </div>
+
               <div>
                 <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
                   Active Ingredient
@@ -298,10 +421,12 @@ export const SprayRecordModal: React.FC<SprayRecordModalProps> = ({
                   type="text"
                   value={activeIngredient}
                   onChange={(e) => setActiveIngredient(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
+                  placeholder="e.g. Azadirachtin"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
                   required
                 />
               </div>
+
               <div>
                 <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
                   Target Pest / Disease
@@ -310,48 +435,107 @@ export const SprayRecordModal: React.FC<SprayRecordModalProps> = ({
                   type="text"
                   value={targetPest}
                   onChange={(e) => setTargetPest(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
-                  required
+                  placeholder="e.g. Shoot Borer"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
                 />
               </div>
-            </div>
-          </div>
-
-          {/* Step 3: Application Details & Pre-Harvest Window */}
-          <div>
-            <label className="block font-label text-xs font-bold text-primary mb-2">
-              Step 3: Dosage, Application Volume &amp; Dates / ପରିମାଣ ଓ ତାରିଖ
-            </label>
-            <div className="grid grid-cols-3 gap-2 mb-3">
-              {[15, 30, 60].map((liters) => (
-                <button
-                  key={liters}
-                  type="button"
-                  onClick={() => setVolumeLiters(liters)}
-                  className={`py-2 rounded-xl text-xs font-bold transition-all ${
-                    volumeLiters === liters
-                      ? 'bg-primary text-on-primary shadow-sm'
-                      : 'bg-surface-container text-on-surface hover:bg-surface-container-high'
-                  }`}
-                >
-                  {liters} Liters ({liters / 15} Tank{liters > 15 ? 's' : ''})
-                </button>
-              ))}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
-                  Application Date
+                  Quantity &amp; Unit
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    value={quantityAmount}
+                    onChange={(e) => setQuantityAmount(Number(e.target.value))}
+                    className="w-2/3 h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                    required
+                  />
+                  <select
+                    value={quantityUnit}
+                    onChange={(e) => setQuantityUnit(e.target.value)}
+                    className="w-1/3 h-10 px-2 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                  >
+                    {QUANTITY_UNITS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Dosage Concentration
                 </label>
                 <input
-                  type="date"
-                  value={applicationDate}
-                  onChange={(e) => setApplicationDate(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
+                  type="text"
+                  value={dosage}
+                  onChange={(e) => setDosage(e.target.value)}
+                  placeholder="e.g. 5 ml / Liter"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
                   required
                 />
               </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Application Method
+                </label>
+                <select
+                  value={applicationMethod}
+                  onChange={(e) => setApplicationMethod(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                >
+                  {APPLICATION_METHODS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Step 3: Spray Date & Time, Harvest Date & Verified PHI */}
+          <div className="space-y-3">
+            <div className="font-label text-xs font-bold text-primary">
+              Step 3: Spray Date, Time &amp; Harvest Schedule / ତାରିଖ ଓ ସମୟ
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Spray Date
+                </label>
+                <input
+                  type="date"
+                  value={sprayDate}
+                  onChange={(e) => setSprayDate(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Spray Time
+                </label>
+                <input
+                  type="time"
+                  value={sprayTime}
+                  onChange={(e) => setSprayTime(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                  required
+                />
+              </div>
+
               <div>
                 <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
                   Expected Harvest Date
@@ -360,62 +544,71 @@ export const SprayRecordModal: React.FC<SprayRecordModalProps> = ({
                   type="date"
                   value={expectedHarvestDate}
                   onChange={(e) => setExpectedHarvestDate(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
-                  Pre-Harvest Interval (PHI Days)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  value={phiDays}
-                  onChange={(e) => setPhiDays(Number(e.target.value))}
-                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
                   required
                 />
               </div>
             </div>
-          </div>
 
-          {/* Dynamic Safety Warning Indicator */}
-          <div
-            className={`p-4 rounded-2xl border flex items-start gap-3 transition-all ${
-              isSafe
-                ? 'bg-secondary-fixed/50 border-secondary text-on-secondary-fixed'
-                : 'bg-error-container/60 border-error text-error'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[24px] flex-shrink-0">
-              {isSafe ? 'verified' : 'warning'}
-            </span>
-            <div>
-              <div className="font-bold text-xs">
-                {isSafe
-                  ? 'Safe Application Interval (ଅମଳ ସୁରକ୍ଷିତ)'
-                  : 'Your crop needs more time before harvesting! (ଅମଳ ପାଇଁ ଅଧିକ ସମୟ ଆବଶ୍ୟକ)'}
+            {isStaffRole && (
+              <div>
+                <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                  Authorized Officer/Lab Label PHI (Days — leave blank if unverified)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={phiDays === null ? '' : phiDays}
+                  onChange={(e) => setPhiDays(e.target.value === '' ? null : Number(e.target.value))}
+                  placeholder="Leave blank -> Needs Verification"
+                  className="w-full sm:w-1/2 h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
+                />
               </div>
-              <p className="text-[11px] mt-0.5 leading-relaxed">
-                {isSafe
-                  ? `Harvest date is ${diffDays} days after spray, well clear of the ${phiDays}-day statutory PHI window. MRL clearance expected.`
-                  : `Harvest date is scheduled only ${diffDays} days after application, but the safety window requires ${phiDays} full days. Harvest will be locked out.`}
-              </p>
+            )}
+
+            {/* Honest PHI Status Preview Box */}
+            <div
+              className={`p-4 rounded-2xl border flex items-start gap-3 ${
+                phiPreview.phiStatus === 'Harvest Date Reached'
+                  ? 'bg-secondary-fixed/50 border-secondary text-on-secondary-fixed'
+                  : phiPreview.phiStatus === 'Waiting Period'
+                    ? 'bg-tertiary-fixed/60 border-tertiary text-on-tertiary-fixed'
+                    : 'bg-surface-container border-outline-variant text-on-surface'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[22px] flex-shrink-0">
+                {phiPreview.phiStatus === 'Harvest Date Reached'
+                  ? 'event_available'
+                  : phiPreview.phiStatus === 'Waiting Period'
+                    ? 'timer'
+                    : 'help_outline'}
+              </span>
+              <div className="text-xs">
+                <div className="font-bold">
+                  PHI Status: {phiPreview.phiStatus}
+                  {phiPreview.earliestHarvestDate && ` • Earliest Date: ${phiPreview.earliestHarvestDate}`}
+                  {phiPreview.phiStatus === 'Waiting Period' && ` (${phiPreview.remainingDays} days remaining)`}
+                </div>
+                <p className="text-[11px] mt-0.5 text-on-surface-variant leading-relaxed">
+                  {phiPreview.phiStatus === 'Needs Verification'
+                    ? 'No verified product label PHI data is attached to this entry yet. An authorized officer/laboratory must verify label PHI data.'
+                    : 'Note: Completing the waiting period does not by itself guarantee MRL laboratory residue compliance.'}
+                </p>
+              </div>
             </div>
           </div>
 
           {/* Notes */}
           <div>
             <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
-              Field Notes / Operator Signature (Optional)
+              Field Notes (Optional)
             </label>
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Applied during morning cool hours using knapsack sprayer"
-              className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
+              placeholder="e.g. Morning spray under calm wind conditions"
+              className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30"
             />
           </div>
 
@@ -424,16 +617,25 @@ export const SprayRecordModal: React.FC<SprayRecordModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-5 py-2.5 rounded-xl bg-surface-container text-on-surface-variant hover:bg-surface-container-high text-xs font-bold transition-colors"
+              className="px-5 py-2.5 rounded-xl bg-surface-container text-on-surface-variant hover:bg-surface-container-high text-xs font-bold"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-6 py-2.5 rounded-xl bg-primary text-on-primary hover:bg-primary-container text-xs font-bold shadow-md transition-all flex items-center gap-1.5"
+              disabled={submitting || farms.length === 0}
+              className="px-6 py-2.5 rounded-xl bg-primary text-on-primary hover:bg-primary-container text-xs font-bold shadow-md flex items-center gap-1.5 disabled:opacity-60"
             >
-              <span className="material-symbols-outlined text-[16px]">save</span>
-              <span>{initialRecord ? 'Update Record' : 'Record Spray & Seal Batch'}</span>
+              <span className="material-symbols-outlined text-[16px]">
+                {submitting ? 'sync' : 'save'}
+              </span>
+              <span>
+                {submitting
+                  ? 'Saving to Supabase...'
+                  : initialRecord
+                    ? 'Update Spray Record'
+                    : 'Save Spray Record'}
+              </span>
             </button>
           </div>
         </form>

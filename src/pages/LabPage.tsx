@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { openAuthModal } from '../components/AuthModal';
+import { VerifiedLabelModal } from '../components/VerifiedLabelModal';
 import { store } from '../services/store';
 import { CropBatch, ResidueTest } from '../types';
 
@@ -57,6 +59,10 @@ export const LabPage: React.FC<LabPageProps> = ({ onNavigate }) => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isCertModalOpen, setIsCertModalOpen] = useState(false);
   const [isMrlConfigOpen, setIsMrlConfigOpen] = useState(false);
+  const [isVerifyLabelOpen, setIsVerifyLabelOpen] = useState(false);
+  const [savingTest, setSavingTest] = useState(false);
+  const [testError, setTestError] = useState<string | null>(null);
+  const [testRequiresAuth, setTestRequiresAuth] = useState(false);
 
   // Configurable Demonstration MRL Template Limits
   const [demoLimits, setDemoLimits] = useState<AnalyteDraft[]>(DEFAULT_DEMO_ANALYTES);
@@ -125,16 +131,21 @@ export const LabPage: React.FC<LabPageProps> = ({ onNavigate }) => {
     setFormAnalytes(demoLimits.map((d) => ({ ...d })));
     setFormIsPending(false);
     setFormAttachedFile('');
+    setTestError(null);
+    setTestRequiresAuth(false);
     setIsAddModalOpen(true);
   };
 
-  const handleSaveTest = (e: React.FormEvent) => {
+  const handleSaveTest = async (e: React.FormEvent) => {
     e.preventDefault();
+    setTestError(null);
+    setTestRequiresAuth(false);
     const linkedBatch = batches.find((b) => b.batchId === formBatchId);
     const computedAnalytes = formAnalytes.map(computeAnalyteMetrics);
     const calculatedStatus = computeOverallStatus(formAnalytes, formIsPending);
 
-    const created = store.addTest({
+    setSavingTest(true);
+    const result = await store.createLabReportAsync({
       sampleId: formSampleId.trim(),
       batchId: formBatchId,
       crop: linkedBatch?.cropName || 'Kandhamal Golden Turmeric',
@@ -150,8 +161,15 @@ export const LabPage: React.FC<LabPageProps> = ({ onNavigate }) => {
       targetMarket: formTargetMarket,
       attachedReportName: formAttachedFile || undefined,
     });
+    setSavingTest(false);
 
-    setSelectedTestId(created.id);
+    if (!result.ok || !result.data) {
+      setTestError(result.error || 'Could not save lab report.');
+      setTestRequiresAuth(Boolean(result.requiresAuth));
+      return;
+    }
+
+    setSelectedTestId(result.data.id);
     setIsAddModalOpen(false);
   };
 
@@ -251,6 +269,14 @@ export const LabPage: React.FC<LabPageProps> = ({ onNavigate }) => {
             >
               <span className="material-symbols-outlined text-[18px]">biotech</span>
               <span>Create Residue Test</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsVerifyLabelOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-secondary-container text-on-secondary-fixed-variant hover:bg-secondary-fixed font-label text-xs font-bold transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">verified</span>
+              <span>Verify Label PHI</span>
             </button>
             <button
               type="button"
@@ -997,6 +1023,21 @@ export const LabPage: React.FC<LabPageProps> = ({ onNavigate }) => {
                 </span>
               </div>
 
+              {testError && (
+                <div className="p-3 rounded-xl bg-error-container text-error text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span>{testError}</span>
+                  {testRequiresAuth && (
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal()}
+                      className="px-3 py-1 rounded-lg bg-primary text-on-primary text-[11px] font-bold self-start sm:self-auto"
+                    >
+                      Sign In
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-surface-container">
                 <button
                   type="button"
@@ -1007,10 +1048,13 @@ export const LabPage: React.FC<LabPageProps> = ({ onNavigate }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-container text-xs font-bold shadow-md flex items-center gap-1.5"
+                  disabled={savingTest}
+                  className="px-6 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-container disabled:opacity-60 text-xs font-bold shadow-md flex items-center gap-1.5"
                 >
-                  <span className="material-symbols-outlined text-[16px]">save</span>
-                  <span>Save Result &amp; Update Batch</span>
+                  <span className="material-symbols-outlined text-[16px]">
+                    {savingTest ? 'hourglass_top' : 'save'}
+                  </span>
+                  <span>{savingTest ? 'Saving...' : 'Save Result & Update Batch'}</span>
                 </button>
               </div>
             </form>
@@ -1159,6 +1203,11 @@ export const LabPage: React.FC<LabPageProps> = ({ onNavigate }) => {
           </div>
         </div>
       )}
+
+      <VerifiedLabelModal
+        isOpen={isVerifyLabelOpen}
+        onClose={() => setIsVerifyLabelOpen(false)}
+      />
     </div>
   );
 };

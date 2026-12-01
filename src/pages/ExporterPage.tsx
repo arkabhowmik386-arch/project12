@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { openAuthModal } from '../components/AuthModal';
 import { store } from '../services/store';
 import { CropBatch, ExportConsignment, ResidueTest } from '../types';
 
@@ -14,6 +15,9 @@ export const ExporterPage: React.FC<ExporterPageProps> = ({ onNavigate }) => {
   const [selectedId, setSelectedId] = useState<string>(store.getConsignments()[0]?.id || '');
   const [statusError, setStatusError] = useState<string | null>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [savingConsignment, setSavingConsignment] = useState(false);
+  const [consignmentError, setConsignmentError] = useState<string | null>(null);
+  const [consignmentRequiresAuth, setConsignmentRequiresAuth] = useState(false);
 
   // Create Export Consignment Form State
   const [consignmentNumber, setConsignmentNumber] = useState(
@@ -91,6 +95,8 @@ export const ExporterPage: React.FC<ExporterPageProps> = ({ onNavigate }) => {
     setConsignmentNumber(`EXP-OD-2026-${Math.floor(1000 + Math.random() * 8999)}`);
     setSelectedBatchIds(verifiedBatches[0] ? [verifiedBatches[0].batchId] : []);
     setManualVolumeTons(verifiedBatches[0]?.quantityTons || 10.0);
+    setConsignmentError(null);
+    setConsignmentRequiresAuth(false);
     setIsCreateModalOpen(true);
   };
 
@@ -106,10 +112,12 @@ export const ExporterPage: React.FC<ExporterPageProps> = ({ onNavigate }) => {
     });
   };
 
-  const handleCreateConsignment = (e: React.FormEvent) => {
+  const handleCreateConsignment = async (e: React.FormEvent) => {
     e.preventDefault();
+    setConsignmentError(null);
+    setConsignmentRequiresAuth(false);
     if (selectedBatchIds.length === 0) {
-      alert('Please select at least one crop batch to attach to this consignment.');
+      setConsignmentError('Please select at least one crop batch to attach to this consignment.');
       return;
     }
 
@@ -120,7 +128,8 @@ export const ExporterPage: React.FC<ExporterPageProps> = ({ onNavigate }) => {
       return t?.overallStatus === 'exceeds_limit' || b?.status === 'PHI_Lockout';
     });
 
-    const created = store.addConsignment({
+    setSavingConsignment(true);
+    const result = await store.createConsignmentAsync({
       consignmentNumber: consignmentNumber.trim().toUpperCase(),
       exporterName,
       destinationCountry,
@@ -137,15 +146,22 @@ export const ExporterPage: React.FC<ExporterPageProps> = ({ onNavigate }) => {
       etaDestination,
       billOfLading: `BL-MAEU-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 89999)}`,
     });
+    setSavingConsignment(false);
 
-    setSelectedId(created.id);
+    if (!result.ok || !result.data) {
+      setConsignmentError(result.error || 'Failed to create consignment manifest.');
+      setConsignmentRequiresAuth(Boolean(result.requiresAuth));
+      return;
+    }
+
+    setSelectedId(result.data.id);
     setStatusError(null);
     setIsCreateModalOpen(false);
   };
 
-  const handleTransitionStatus = (c: ExportConsignment, nextStatus: ExportConsignment['status']) => {
+  const handleTransitionStatus = async (c: ExportConsignment, nextStatus: ExportConsignment['status']) => {
     setStatusError(null);
-    const result = store.updateConsignmentStatus(c.id, nextStatus);
+    const result = await store.updateConsignmentStatusAsync(c.id, nextStatus);
     if (!result.ok && result.error) {
       setStatusError(result.error);
     }
@@ -733,6 +749,21 @@ export const ExporterPage: React.FC<ExporterPageProps> = ({ onNavigate }) => {
                 </div>
               </div>
 
+              {consignmentError && (
+                <div className="p-3 rounded-xl bg-error-container text-error text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span>{consignmentError}</span>
+                  {consignmentRequiresAuth && (
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal()}
+                      className="px-3 py-1 rounded-lg bg-primary text-on-primary text-[11px] font-bold self-start sm:self-auto"
+                    >
+                      Sign In
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-surface-container">
                 <button
                   type="button"
@@ -743,9 +774,10 @@ export const ExporterPage: React.FC<ExporterPageProps> = ({ onNavigate }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-container text-xs font-bold shadow-md"
+                  disabled={savingConsignment}
+                  className="px-6 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-container disabled:opacity-60 text-xs font-bold shadow-md"
                 >
-                  Create Consignment Manifest
+                  {savingConsignment ? 'Saving Manifest...' : 'Create Consignment Manifest'}
                 </button>
               </div>
             </form>

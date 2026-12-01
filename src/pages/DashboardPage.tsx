@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { VerifiedLabelModal } from '../components/VerifiedLabelModal';
+import { calculateBatchPhiSummary } from '../services/phi';
 import { store } from '../services/store';
-import { CropBatch, Farm, PesticideApplication, ResidueTest } from '../types';
+import { CropBatch, Farm, PesticideApplication, ResidueTest, VerifiedPesticideLabel } from '../types';
 
 interface DashboardPageProps {
   onNavigate: (path: string, param?: string) => void;
@@ -10,6 +12,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   const [farms, setFarms] = useState<Farm[]>(store.getFarms());
   const [batches, setBatches] = useState<CropBatch[]>(store.getBatches());
   const [pesticides, setPesticides] = useState<PesticideApplication[]>(store.getPesticides());
+  const [verifiedLabels, setVerifiedLabels] = useState<VerifiedPesticideLabel[]>(store.getPesticideLabels());
   const [tests, setTests] = useState<ResidueTest[]>(store.getTests());
 
   const [districtFilter, setDistrictFilter] = useState<string>('all');
@@ -17,12 +20,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   const [activeCorridor, setActiveCorridor] = useState<'Kandhamal' | 'Koraput' | 'Rayagada'>('Kandhamal');
   const [pipelineTab, setPipelineTab] = useState<'all' | 'export_ready' | 'phi' | 'lab'>('all');
   const [exportToastOpen, setExportToastOpen] = useState(false);
+  const [isVerifyLabelOpen, setIsVerifyLabelOpen] = useState(false);
 
   useEffect(() => {
     return store.subscribe(() => {
       setFarms(store.getFarms());
       setBatches(store.getBatches());
       setPesticides(store.getPesticides());
+      setVerifiedLabels(store.getPesticideLabels());
       setTests(store.getTests());
     });
   }, []);
@@ -547,52 +552,87 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
               </div>
 
               <div className="space-y-3">
-                {pesticides.slice(0, 4).map((p) => (
-                  <div
-                    key={p.id}
-                    className={`p-3 rounded-xl flex flex-col gap-2 ${
-                      p.isSafeForHarvest ? 'bg-secondary-fixed/40' : 'bg-surface-container-low border border-tertiary/20'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <span className="font-bold text-xs text-on-surface block">{p.cropName}</span>
-                        <span className="text-[11px] text-on-surface-variant">
-                          {p.productName} • {p.appliedBy}
+                {batches.slice(0, 4).map((b) => {
+                  const summary = calculateBatchPhiSummary(b, pesticides, verifiedLabels);
+                  const pct =
+                    summary.phiStatus === 'Harvest Date Reached'
+                      ? 100
+                      : summary.phiStatus === 'Waiting Period' && summary.phiDays && summary.phiDays > 0
+                        ? Math.max(15, Math.min(92, Math.round(((summary.phiDays - summary.remainingDays) / summary.phiDays) * 100)))
+                        : 0;
+                  return (
+                    <div
+                      key={b.id}
+                      className={`p-3 rounded-xl flex flex-col gap-2 ${
+                        summary.phiStatus === 'Harvest Date Reached'
+                          ? 'bg-secondary-fixed/40'
+                          : summary.phiStatus === 'Waiting Period'
+                            ? 'bg-tertiary-fixed/40 border border-tertiary/20'
+                            : 'bg-surface-container-low border border-outline-variant/20'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-xs text-on-surface block">
+                            {b.batchId} • {b.cropName.split('(')[0].trim()}
+                          </span>
+                          <span className="text-[11px] text-on-surface-variant">
+                            {summary.lastApplication
+                              ? `Last: ${summary.lastApplication.productName} (${summary.lastApplication.applicationDate})`
+                              : 'No spray logs recorded'}
+                          </span>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold flex-shrink-0 ${
+                            summary.phiStatus === 'Harvest Date Reached'
+                              ? 'bg-secondary-fixed text-on-secondary-fixed'
+                              : summary.phiStatus === 'Waiting Period'
+                                ? 'bg-tertiary-fixed text-on-tertiary-fixed'
+                                : 'bg-surface-container text-on-surface-variant'
+                          }`}
+                        >
+                          {summary.phiStatus}
+                          {summary.phiStatus === 'Waiting Period' ? ` (${summary.remainingDays}d)` : ''}
                         </span>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          p.isSafeForHarvest
-                            ? 'bg-secondary-fixed text-on-secondary-fixed'
-                            : 'bg-tertiary-fixed text-on-tertiary-fixed'
-                        }`}
-                      >
-                        {p.isSafeForHarvest ? 'Harvest Ready' : `${p.daysRemaining}d Left`}
-                      </span>
+                      <div className="w-full bg-surface-container-high h-2 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            summary.phiStatus === 'Harvest Date Reached'
+                              ? 'bg-primary'
+                              : summary.phiStatus === 'Waiting Period'
+                                ? 'bg-harvest'
+                                : 'bg-outline-variant'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <div className="text-[10px] text-on-surface-variant">
+                        Earliest Harvest Date: <strong>{summary.earliestHarvestDate || 'Needs Verification'}</strong>
+                      </div>
                     </div>
-                    <div className="w-full bg-surface-container-high h-2 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${p.isSafeForHarvest ? 'bg-primary' : 'bg-harvest'}`}
-                        style={{
-                          width: p.isSafeForHarvest
-                            ? '100%'
-                            : `${Math.max(15, Math.min(90, 100 - p.daysRemaining * 7))}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
-              <button
-                type="button"
-                onClick={() => onNavigate('farmer')}
-                className="w-full py-2.5 px-4 rounded-xl bg-surface-container-low text-primary font-label text-xs font-bold hover:bg-surface-container transition-colors flex items-center justify-center gap-2"
-              >
-                <span className="material-symbols-outlined text-[18px]">agriculture</span>
-                <span>Inspect Farmer Spray Logs</span>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('farmer')}
+                  className="py-2.5 px-3 rounded-xl bg-surface-container-low text-primary font-label text-xs font-bold hover:bg-surface-container transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-[16px]">agriculture</span>
+                  <span>Spray Logs</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsVerifyLabelOpen(true)}
+                  className="py-2.5 px-3 rounded-xl bg-secondary-container text-on-secondary-fixed-variant font-label text-xs font-bold hover:bg-secondary-fixed transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-[16px]">verified</span>
+                  <span>Verify Label PHI</span>
+                </button>
+              </div>
             </section>
 
             {/* Demo Residue & MRL Overview */}
@@ -694,6 +734,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
         </div>
       )}
+
+      <VerifiedLabelModal
+        isOpen={isVerifyLabelOpen}
+        onClose={() => setIsVerifyLabelOpen(false)}
+      />
     </div>
   );
 };
