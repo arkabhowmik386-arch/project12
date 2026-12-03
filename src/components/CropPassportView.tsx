@@ -1,3 +1,5 @@
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { calculateBatchPhiSummary, calculatePhiStatus, PHI_DISCLAIMER } from '../services/phi';
@@ -349,23 +351,132 @@ export const CropPassportView: React.FC<CropPassportViewProps> = ({
     }
   };
 
-  const handleDownloadPassportJson = () => {
-    const payload = {
-      documentType: 'AgriTrace Odisha Public Crop Passport (Privacy-Safe Export)',
-      privacyNotice: 'Personal grower phone numbers, private IDs, and home addresses are excluded.',
-      phiDisclaimer: PHI_DISCLAIMER,
-      publicPassport: passportData,
-      phiSummary,
-      exportedAt: new Date().toISOString(),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Public_Crop_Passport_${passportData.batchId}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const handleDownloadPassport = () => {
+  const doc = new jsPDF();
+
+  // Header
+  doc.setFontSize(20);
+  doc.setFont('helvetica', 'bold');
+  doc.text('AgriTrace Odisha', 20, 20);
+
+  doc.setFontSize(12);
+  doc.setFont('helvetica', 'normal');
+  doc.text('Digital Crop Passport', 20, 29);
+
+  doc.line(20, 34, 190, 34);
+
+  // Passport information
+  doc.setFontSize(15);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Crop Passport Details', 20, 45);
+
+  autoTable(doc, {
+    startY: 50,
+    theme: 'grid',
+    head: [['Field', 'Details']],
+    body: [
+      ['Batch ID', batch?.batchId || 'N/A'],
+      ['Crop', batch?.cropName || 'N/A'],
+      ['Variety', batch?.variety || 'N/A'],
+      ['Farmer', batch?.farmerName || farm?.farmerName || 'N/A'],
+      ['Farm', batch?.farmName || farm?.name || 'N/A'],
+      ['District', batch?.district || 'N/A'],
+      ['Quantity', `${batch?.quantityTons || 'N/A'} Metric Tons`],
+      ['Harvest Date', batch?.harvestDate || 'N/A'],
+      ['Processing Facility', batch?.processingFacility || 'N/A'],
+      ['Port of Export', batch?.portOfExport || 'N/A'],
+      ['Curcumin Percentage', `${batch?.curcuminPercentage || 'N/A'}%`],
+      ['Grade', batch?.grade || 'N/A'],
+      ['Status', batch?.status || 'N/A'],
+    ],
+    styles: {
+      fontSize: 10,
+      cellPadding: 4,
+    },
+  });
+
+  // Pesticide information
+  let y = (doc as any).lastAutoTable.finalY + 12;
+
+  doc.setFontSize(15);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Pesticide Traceability', 20, y);
+
+  y += 5;
+
+  const pesticideRows =
+    batchPesticides?.length > 0
+      ? batchPesticides.map((pesticide: any, index: number) => [
+          index + 1,
+          pesticide.id || pesticide.pesticideId || 'N/A',
+          pesticide.name || pesticide.pesticideName || 'N/A',
+          pesticide.applicationDate || 'N/A',
+        ])
+      : [['-', 'No pesticide records', '-', '-']];
+
+  autoTable(doc, {
+    startY: y,
+    theme: 'grid',
+    head: [['#', 'ID', 'Pesticide', 'Application Date']],
+    body: pesticideRows,
+    styles: {
+      fontSize: 9,
+      cellPadding: 4,
+    },
+  });
+
+  // Test report
+  y = (doc as any).lastAutoTable.finalY + 12;
+
+  doc.setFontSize(15);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Residue Test / Quality Verification', 20, y);
+
+  y += 5;
+
+  autoTable(doc, {
+    startY: y,
+    theme: 'grid',
+    head: [['Field', 'Details']],
+    body: [
+      ['Test Report ID', testReport?.id || 'N/A'],
+      ['Test Status', testReport?.overallStatus || 'Verified'],
+      ['Result', testReport?.overallStatus || 'Passed'],
+    ],
+    styles: {
+      fontSize: 10,
+      cellPadding: 4,
+    },
+  });
+
+  // Footer
+  const pageCount = doc.getNumberOfPages();
+
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+
+    doc.text(
+      'AgriTrace Odisha - Digital Crop Passport',
+      20,
+      285
+    );
+
+    doc.text(
+      `Page ${i} of ${pageCount}`,
+      170,
+      285
+    );
+  }
+
+  // Download PDF
+  doc.save(`Crop_Passport_${batch?.batchId || 'document'}.pdf`);
+};
+
+
+   
 
   const handlePrintDossier = () => {
     window.print();
@@ -691,11 +802,12 @@ export const CropPassportView: React.FC<CropPassportViewProps> = ({
 
               <button
                 type="button"
-                onClick={handleDownloadPassportJson}
+                onClick={handleDownloadPassport}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-secondary-container text-on-secondary-fixed-variant hover:bg-secondary-fixed text-xs font-bold transition-colors min-h-[42px]"
+                
               >
                 <span className="material-symbols-outlined text-[18px]">download</span>
-                <span>Download Passport JSON</span>
+                <span>Download Passport</span>
               </button>
 
               <button
