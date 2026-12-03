@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { store } from '../services/store';
 import { UserRole } from '../types';
+import { AuthModal } from './AuthModal';
 
 interface NavbarProps {
   currentPath: string;
@@ -10,14 +11,25 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({ currentPath, onNavigate }) => {
   const [role, setRole] = useState<UserRole>(store.getRole());
   const [lang, setLang] = useState<'en' | 'or'>(store.getLanguage());
+  const [authUser, setAuthUser] = useState(store.getAuthUser());
+  const [profile, setProfile] = useState(store.getProfile());
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
-    return store.subscribe(() => {
+    const unsub = store.subscribe(() => {
       setRole(store.getRole());
       setLang(store.getLanguage());
+      setAuthUser(store.getAuthUser());
+      setProfile(store.getProfile());
     });
+    const onOpenAuth = () => setAuthModalOpen(true);
+    window.addEventListener('agritrace:open-auth', onOpenAuth);
+    return () => {
+      unsub();
+      window.removeEventListener('agritrace:open-auth', onOpenAuth);
+    };
   }, []);
 
   const toggleLanguage = () => {
@@ -44,6 +56,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentPath, onNavigate }) => {
   };
 
   return (
+    <>
     <header className="fixed top-0 left-0 w-full z-50 bg-[#edfdf5]/90 backdrop-blur-xl border-b border-[#bec9c4]/30 shadow-[0_1px_8px_rgba(23,107,91,0.06)]">
       <div className="h-20 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 flex items-center justify-between gap-4">
         {/* Logo & Tagline */}
@@ -193,6 +206,24 @@ export const Navbar: React.FC<NavbarProps> = ({ currentPath, onNavigate }) => {
             <span>{lang === 'en' ? 'EN / ଓଡ଼ିଆ' : 'ଓଡ଼ିଆ / EN'}</span>
           </button>
 
+          {/* Account / Supabase Sign In Button */}
+          <button
+            onClick={() => setAuthModalOpen(true)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all shadow-sm ${
+              authUser
+                ? 'bg-secondary-fixed text-on-secondary-fixed hover:bg-secondary-container'
+                : 'bg-surface-container-lowest text-primary border border-outline-variant/40 hover:bg-surface-container'
+            }`}
+            title={authUser ? `Signed in as ${authUser.email}` : 'Sign in to Supabase'}
+          >
+            <span className="material-symbols-outlined text-[15px]">
+              {authUser ? 'account_circle' : 'login'}
+            </span>
+            <span className="hidden md:inline max-w-[110px] truncate">
+              {authUser ? (profile?.fullName || authUser.email?.split('@')[0] || 'Account') : (lang === 'en' ? 'Sign In' : 'ଲଗଇନ୍')}
+            </span>
+          </button>
+
           {/* Primary CTA */}
           <button
             onClick={() => onNavigate('passport')}
@@ -284,5 +315,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentPath, onNavigate }) => {
         </div>
       )}
     </header>
+    <AuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+    </>
   );
 };

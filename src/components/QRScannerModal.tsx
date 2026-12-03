@@ -17,20 +17,38 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
   if (!isOpen) return null;
 
   const demoQRCodes = [
-    { id: 'OD-KND-2025-084', title: 'Kandhamal Golden Turmeric (EU Grade)', farmer: 'Bikash Pradhan' },
-    { id: 'OD-KRP-2025-112', title: 'Koraput Shaded Arabica Coffee', farmer: 'Laxman Muduli' },
-    { id: 'OD-KND-2025-099', title: 'Daringbadi Organic Ginger (Dry)', farmer: 'Sunita Majhi' },
+    { id: 'pub_8842knd084a1b2c3', batchCode: 'OD-KND-2025-084', title: 'Kandhamal Golden Turmeric (EU Grade)' },
+    { id: 'pub_9112krp112d4e5f6', batchCode: 'OD-KRP-2025-112', title: 'Koraput Shaded Arabica Coffee' },
+    { id: 'pub_6099knd099a7b8c9', batchCode: 'OD-KND-2025-099', title: 'Daringbadi Organic Ginger (Dry)' },
   ];
 
-  const handleSelectDemo = (batchId: string) => {
-    onScanResult(batchId);
+  const extractLookupValue = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.includes('passport=') || trimmed.includes('batch=')) {
+      try {
+        const url = new URL(trimmed.startsWith('http') ? trimmed : `https://local.test/${trimmed.replace(/^\//, '')}`);
+        return (url.searchParams.get('passport') || url.searchParams.get('batch') || trimmed).trim();
+      } catch {
+        // Fallback if malformed URL
+      }
+    }
+    if (trimmed.toLowerCase().startsWith('pub_')) {
+      return `pub_${trimmed.slice(4).toLowerCase()}`;
+    }
+    return trimmed;
+  };
+
+  const handleSelectDemo = (lookupId: string) => {
+    onScanResult(lookupId);
     onClose();
   };
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (manualInput.trim()) {
-      onScanResult(manualInput.trim().toUpperCase());
+    const cleaned = extractLookupValue(manualInput);
+    if (cleaned) {
+      onScanResult(cleaned);
       onClose();
     }
   };
@@ -91,7 +109,9 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
                   className="w-full p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-left transition-colors flex items-center justify-between border border-outline-variant/20"
                 >
                   <div className="flex flex-col">
-                    <span className="font-mono text-xs font-bold text-primary">{demo.id}</span>
+                    <span className="font-mono text-xs font-bold text-primary">
+                      {demo.batchCode} <span className="text-[10px] font-normal text-outline">({demo.id})</span>
+                    </span>
                     <span className="text-[11px] text-on-surface-variant">{demo.title}</span>
                   </div>
                   <span className="material-symbols-outlined text-[18px] text-primary">arrow_forward</span>
@@ -100,14 +120,14 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
             </div>
           </div>
 
-          {/* Manual Batch Input */}
+          {/* Manual Batch or Public Passport ID Input */}
           <form onSubmit={handleManualSubmit} className="w-full flex gap-2">
             <input
               type="text"
               value={manualInput}
               onChange={(e) => setManualInput(e.target.value)}
-              placeholder="e.g. OD-KND-2025-084"
-              className="flex-1 h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary uppercase font-mono"
+              placeholder="Public ID (pub_...), Batch ID, or QR URL"
+              className="flex-1 h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary font-mono"
             />
             <button
               type="submit"

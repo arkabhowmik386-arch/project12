@@ -1,12 +1,30 @@
 import React, { useEffect, useState } from 'react';
+import { openAuthModal } from '../components/AuthModal';
 import { store } from '../services/store';
-import { CropBatch, Farm, PesticideApplication, ResidueTest } from '../types';
+import { CropBatch, Farm, PesticideApplication, PublicCropPassport, ResidueTest } from '../types';
 import { CropPassportView } from '../components/CropPassportView';
 import { QRScannerModal } from '../components/QRScannerModal';
 
 interface PassportPageProps {
   initialBatchId?: string;
   onNavigate: (path: string, param?: string) => void;
+}
+
+function normalizeLookupInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('passport=') || trimmed.includes('batch=')) {
+    try {
+      const url = new URL(trimmed.startsWith('http') ? trimmed : `https://local.test/${trimmed.replace(/^\//, '')}`);
+      return (url.searchParams.get('passport') || url.searchParams.get('batch') || trimmed).trim();
+    } catch {
+      // Fallback below
+    }
+  }
+  if (trimmed.toLowerCase().startsWith('pub_')) {
+    return `pub_${trimmed.slice(4).toLowerCase()}`;
+  }
+  return trimmed;
 }
 
 export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNavigate }) => {
@@ -16,11 +34,15 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
   const [pesticides, setPesticides] = useState<PesticideApplication[]>(store.getPesticides());
 
   const [selectedBatchId, setSelectedBatchId] = useState<string>(
-    initialBatchId || store.getBatches()[0]?.batchId || ''
+    initialBatchId || store.getBatches()[0]?.publicPassportId || store.getBatches()[0]?.batchId || ''
   );
   const [searchQuery, setSearchQuery] = useState<string>(
     initialBatchId || store.getBatches()[0]?.batchId || ''
   );
+  const [publicPassport, setPublicPassport] = useState<PublicCropPassport | null>(null);
+  const [loadingPublicPassport, setLoadingPublicPassport] = useState(false);
+  const [publicLookupError, setPublicLookupError] = useState<string | null>(null);
+  const [verificationSource, setVerificationSource] = useState<'supabase' | 'preview' | undefined>(undefined);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
@@ -32,11 +54,15 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
   const [cropName, setCropName] = useState(store.getFarms()[0]?.primaryCrop || 'Kandhamal Golden Turmeric');
   const [variety, setVariety] = useState('GI Single Origin Organic Super-Grade');
   const [quantityTons, setQuantityTons] = useState<number>(4.5);
+  const [plantingDate, setPlantingDate] = useState('2026-06-15');
   const [harvestDate, setHarvestDate] = useState(new Date().toISOString().split('T')[0]);
   const [processingFacility, setProcessingFacility] = useState('GI Certified Solar Dehydration Unit #04, Phulbani');
   const [portOfExport, setPortOfExport] = useState('Visakhapatnam Freight Corridor (Vizag Port)');
   const [grade, setGrade] = useState('Export AAA');
   const [linkedPestIds, setLinkedPestIds] = useState<string[]>([]);
+  const [savingBatch, setSavingBatch] = useState(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [requiresAuth, setRequiresAuth] = useState(false);
 
   useEffect(() => {
     return store.subscribe(() => {
@@ -49,30 +75,72 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
 
   useEffect(() => {
     if (initialBatchId) {
-      setSelectedBatchId(initialBatchId);
-      setSearchQuery(initialBatchId);
+      const normalized = normalizeLookupInput(initialBatchId);
+      setSelectedBatchId(normalized);
+      setSearchQuery(normalized);
     }
   }, [initialBatchId]);
 
-  const activeBatch = batches.find(
-    (b) => b.batchId.toLowerCase() === selectedBatchId.toLowerCase() || b.id.toLowerCase() === selectedBatchId.toLowerCase()
-  );
+  const activeBatch = batches.find((b) => {
+    const q = selectedBatchId.trim().toLowerCase();
+    return (
+      b.batchId.toLowerCase() === q ||
+      b.id.toLowerCase() === q ||
+      (b.publicPassportId && b.publicPassportId.toLowerCase() === q) ||
+      (b.passportId && b.passportId.toLowerCase() === q)
+    );
+  });
 
-  const activeFarm = activeBatch ? farms.find((f) => f.id === activeBatch.farmId) : undefined;
+  useEffect(() => {
+    let cancelled = false;
+    const lookup = selectedBatchId.trim();
+    if (!lookup) {
+      setPublicPassport(null);
+      setPublicLookupError(null);
+      setLoadingPublicPassport(false);
+      return;
+    }
+
+    setLoadingPublicPassport(true);
+    setPublicLookupError(null);
+
+    store.fetchPublicPassportAsync(lookup).then((res) => {
+      if (cancelled) return;
+      setLoadingPublicPassport(false);
+      if (res.ok && res.data) {
+        setPublicPassport(res.data);
+        setVerificationSource(res.source);
+        setPublicLookupError(null);
+      } else {
+        setPublicPassport(null);
+        setVerificationSource(res.source);
+        setPublicLookupError(res.error || null);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedBatchId, batches]);
+
+  const activeFarm = activeBatch ? farms.find((f) => f.id === activeBatch.farmId || f.dbId === activeBatch.farmDbId) : undefined;
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim()) {
+    const cleaned = normalizeLookupInput(searchQuery);
+    if (!cleaned) {
       setSelectedBatchId('');
       return;
     }
+    const q = cleaned.toLowerCase();
     const found = batches.find(
       (b) =>
-        b.batchId.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
-        b.cropName.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
-        b.farmerName.toLowerCase().includes(searchQuery.trim().toLowerCase())
+        b.batchId.toLowerCase() === q ||
+        (b.publicPassportId && b.publicPassportId.toLowerCase() === q) ||
+        b.batchId.toLowerCase().includes(q) ||
+        b.cropName.toLowerCase().includes(q)
     );
-    setSelectedBatchId(found ? found.batchId : searchQuery.trim().toUpperCase());
+    setSelectedBatchId(found ? found.publicPassportId || found.batchId : cleaned);
   };
 
   const handleOpenCreateModal = () => {
@@ -82,6 +150,8 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
     setSelectedFarmId(defaultFarm?.id || '');
     setCropName(defaultFarm?.primaryCrop || 'Kandhamal Golden Turmeric');
     setLinkedPestIds([]);
+    setBatchError(null);
+    setRequiresAuth(false);
     setIsCreateModalOpen(true);
   };
 
@@ -100,40 +170,45 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
     );
   };
 
-  const handleCreateBatch = (e: React.FormEvent) => {
+  const handleCreateBatch = async (e: React.FormEvent) => {
     e.preventDefault();
+    setBatchError(null);
+    setRequiresAuth(false);
+
     const farm = farms.find((f) => f.id === selectedFarmId) || farms[0];
     if (!farm) {
-      alert('Please register a farm first.');
+      setBatchError('Please register a farm first.');
       return;
     }
 
     const cleanId = newBatchId.trim().toUpperCase() || `AT-OD-2026-${String(batches.length + 1).padStart(3, '0')}`;
-    const hasPhiLockout = linkedPestIds.some((id) => {
-      const p = pesticides.find((item) => item.id === id);
-      return p && !p.isSafeForHarvest;
-    });
+    setSavingBatch(true);
 
-    const created = store.addBatch({
+    const result = await store.createCropBatchAsync({
       batchId: cleanId,
+      farmId: farm.id,
       cropName: cropName.trim() || farm.primaryCrop,
       variety: variety.trim() || 'Odisha Single-Origin Cultivar',
-      farmId: farm.id,
-      farmName: farm.name,
-      farmerName: farm.farmerName,
-      district: farm.district,
-      quantityTons: Number(quantityTons) || 1.0,
+      plantingDate,
       harvestDate,
+      quantityTons: Number(quantityTons) || 1.0,
       processingFacility,
       portOfExport,
       grade,
-      status: hasPhiLockout ? 'PHI_Lockout' : 'Cultivating',
       pesticideApplications: linkedPestIds,
     });
 
+    setSavingBatch(false);
+
+    if (!result.ok || !result.data) {
+      setBatchError(result.error || 'Could not create crop batch.');
+      setRequiresAuth(Boolean(result.requiresAuth));
+      return;
+    }
+
     setIsCreateModalOpen(false);
-    setSelectedBatchId(created.batchId);
-    setSearchQuery(created.batchId);
+    setSelectedBatchId(result.data.batchId);
+    setSearchQuery(result.data.batchId);
   };
 
   const farmPesticides = pesticides.filter((p) => p.farmId === selectedFarmId);
@@ -186,7 +261,7 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Enter Batch ID (e.g. OD-KND-2025-084 or AT-OD-2026-004)..."
+                  placeholder="Enter Public ID (pub_...), Batch ID (OD-KND-2025-084), or Crop Name..."
                   className="w-full h-12 pl-12 pr-4 rounded-xl bg-surface text-on-surface font-mono text-xs sm:text-sm border border-outline-variant/30 focus:bg-surface-container-lowest focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
@@ -231,11 +306,12 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                   key={b.id}
                   type="button"
                   onClick={() => {
-                    setSelectedBatchId(b.batchId);
-                    setSearchQuery(b.batchId);
+                    setSelectedBatchId(b.publicPassportId || b.batchId);
+                    setSearchQuery(b.publicPassportId || b.batchId);
                   }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold transition-all ${
-                    selectedBatchId === b.batchId
+                    selectedBatchId === b.batchId ||
+                    (b.publicPassportId && selectedBatchId === b.publicPassportId)
                       ? 'bg-primary text-on-primary shadow-xs'
                       : 'bg-surface-container text-on-surface hover:bg-surface-container-high'
                   }`}
@@ -258,14 +334,30 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
         </div>
       </section>
 
-      {/* Main Content Area: Selected Crop Passport OR All Batches Directory */}
+      {/* Main Content Area: Selected Public Crop Passport OR All Batches Directory */}
       <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-8">
-        {activeBatch ? (
+        {loadingPublicPassport && selectedBatchId && !publicPassport && !activeBatch ? (
+          <div className="bg-surface-container-lowest rounded-3xl p-10 text-center border border-outline-variant/30 shadow-sm">
+            <span className="material-symbols-outlined text-[36px] text-primary animate-spin block mb-2">
+              progress_activity
+            </span>
+            <h3 className="font-headline font-bold text-base text-primary">
+              Verifying Public Crop Passport...
+            </h3>
+            <p className="text-xs text-on-surface-variant mt-1">
+              Querying approved provenance, PHI status, lab report &amp; consignment details for{' '}
+              <span className="font-mono font-bold">{selectedBatchId}</span>
+            </p>
+          </div>
+        ) : publicPassport || activeBatch ? (
           <CropPassportView
+            publicPassport={publicPassport || undefined}
             batch={activeBatch}
             farm={activeFarm}
             tests={tests}
             pesticides={pesticides}
+            isPublicScan={Boolean(initialBatchId) || !activeBatch}
+            verificationSource={verificationSource}
             onBack={() => setSelectedBatchId('')}
           />
         ) : (
@@ -276,10 +368,10 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                   <span className="material-symbols-outlined text-tertiary text-[24px]">search_off</span>
                   <div>
                     <h3 className="font-headline font-bold text-sm text-on-tertiary-fixed">
-                      Batch &ldquo;{selectedBatchId}&rdquo; not found
+                      Public Passport &ldquo;{selectedBatchId}&rdquo; not found or not approved
                     </h3>
                     <p className="text-xs text-on-surface-variant">
-                      Choose one of the verified crop batches below or create a new crop batch.
+                      {publicLookupError || 'Verify the QR public identifier (pub_...) or choose a batch below.'}
                     </p>
                   </div>
                 </div>
@@ -287,7 +379,7 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                   onClick={handleOpenCreateModal}
                   className="px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-bold self-start sm:self-auto"
                 >
-                  + Create Batch {selectedBatchId}
+                  + Create Crop Batch
                 </button>
               </div>
             )}
@@ -297,7 +389,7 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                 Registered Crop Batches ({batches.length})
               </h2>
               <span className="text-xs text-on-surface-variant">
-                Click any batch card to open its QR Crop Passport
+                Click any batch card to open its Public QR Crop Passport
               </span>
             </div>
 
@@ -308,13 +400,13 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                   <div
                     key={b.id}
                     onClick={() => {
-                      setSelectedBatchId(b.batchId);
-                      setSearchQuery(b.batchId);
+                      setSelectedBatchId(b.publicPassportId || b.batchId);
+                      setSearchQuery(b.publicPassportId || b.batchId);
                     }}
                     className="bg-surface-container-lowest rounded-3xl p-6 shadow-sm hover:shadow-xl transition-all cursor-pointer border border-outline-variant/30 flex flex-col justify-between gap-4"
                   >
                     <div className="space-y-3">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-xs font-bold text-primary bg-surface-container px-3 py-1 rounded-full">
                           {b.batchId}
                         </span>
@@ -336,20 +428,25 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                           {b.cropName}
                         </h3>
                         <p className="text-xs text-on-surface-variant mt-0.5">{b.variety}</p>
+                        {b.publicPassportId && (
+                          <span className="inline-block mt-1.5 font-mono text-[10px] text-secondary bg-surface-container-low px-2 py-0.5 rounded">
+                            QR ID: {b.publicPassportId}
+                          </span>
+                        )}
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 p-3 rounded-2xl bg-surface-container-low text-xs">
                         <div>
-                          <span className="text-[10px] text-outline block">Farmer</span>
-                          <span className="font-bold text-on-surface">{b.farmerName}</span>
+                          <span className="text-[10px] text-outline block">Farm Origin</span>
+                          <span className="font-bold text-on-surface truncate block">{b.farmName}</span>
                         </div>
                         <div>
                           <span className="text-[10px] text-outline block">District</span>
                           <span className="font-bold text-on-surface">{b.district}</span>
                         </div>
                         <div>
-                          <span className="text-[10px] text-outline block">Quantity</span>
-                          <span className="font-bold text-primary">{b.quantityTons} MT</span>
+                          <span className="text-[10px] text-outline block">Planting / Harvest</span>
+                          <span className="font-bold text-primary">{b.plantingDate || b.harvestDate}</span>
                         </div>
                         <div>
                           <span className="text-[10px] text-outline block">Residue Test</span>
@@ -363,7 +460,7 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                     <div className="pt-3 border-t border-surface-container flex items-center justify-between text-xs font-bold text-primary">
                       <span className="flex items-center gap-1">
                         <span className="material-symbols-outlined text-[16px]">qr_code_2</span>
-                        <span>Open QR Passport</span>
+                        <span>Open Public QR Passport</span>
                       </span>
                       <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
                     </div>
@@ -412,6 +509,24 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
             </div>
 
             <form onSubmit={handleCreateBatch} className="space-y-4 pt-4">
+              {batchError && (
+                <div className="p-3.5 rounded-2xl bg-error-container text-error text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span>{batchError}</span>
+                  {requiresAuth && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCreateModalOpen(false);
+                        openAuthModal();
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold"
+                    >
+                      Sign In Now
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-on-surface-variant mb-1">
@@ -473,7 +588,31 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-on-surface-variant mb-1">
+                    Planting Date
+                  </label>
+                  <input
+                    type="date"
+                    value={plantingDate}
+                    onChange={(e) => setPlantingDate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-on-surface-variant mb-1">
+                    Expected Harvest Date
+                  </label>
+                  <input
+                    type="date"
+                    value={harvestDate}
+                    onChange={(e) => setHarvestDate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
+                    required
+                  />
+                </div>
                 <div>
                   <label className="block text-[11px] font-bold text-on-surface-variant mb-1">
                     Harvest Quantity (MT)
@@ -484,18 +623,6 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                     min="0.1"
                     value={quantityTons}
                     onChange={(e) => setQuantityTons(Number(e.target.value))}
-                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-on-surface-variant mb-1">
-                    Harvest Date
-                  </label>
-                  <input
-                    type="date"
-                    value={harvestDate}
-                    onChange={(e) => setHarvestDate(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-xs border border-outline-variant/30 focus:outline-none focus:ring-1 focus:ring-primary"
                     required
                   />
@@ -574,12 +701,12 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                         </div>
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            p.isSafeForHarvest
+                            p.phiStatus === 'Harvest Date Reached'
                               ? 'bg-secondary-fixed text-on-secondary-fixed'
                               : 'bg-tertiary-fixed text-on-tertiary-fixed'
                           }`}
                         >
-                          {p.isSafeForHarvest ? 'Safe' : 'PHI Lockout'}
+                          {p.phiStatus}
                         </span>
                       </label>
                     ))}
@@ -597,10 +724,13 @@ export const PassportPage: React.FC<PassportPageProps> = ({ initialBatchId, onNa
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-container text-xs font-bold shadow-md flex items-center gap-1.5"
+                  disabled={savingBatch}
+                  className="px-6 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-container text-xs font-bold shadow-md flex items-center gap-1.5 disabled:opacity-60"
                 >
-                  <span className="material-symbols-outlined text-[16px]">qr_code_2</span>
-                  <span>Create Batch &amp; Generate QR</span>
+                  <span className="material-symbols-outlined text-[16px]">
+                    {savingBatch ? 'sync' : 'qr_code_2'}
+                  </span>
+                  <span>{savingBatch ? 'Saving Batch...' : 'Create Batch & Generate QR'}</span>
                 </button>
               </div>
             </form>
